@@ -6,6 +6,12 @@
       [--judge NAME --judge-max-requests N] [--record-boxes] [--attributes]
       [--confirm-stop] [--allow-dark] [--source london|austin|calgary] [--bbox S,W,N,E]
       [--record-camera-yield]
+  python -m wearreport.tools.spotcheck --umbrella-check --view window --seed S
+      --out-dir EXISTING_DIRECTORY [--timeout SECONDS] [--confirm-stop]
+
+The separate --umbrella-check mode reviews umbrella predictions in one London sweep.
+The reviewer sees the target in green and higher-ranked boxes in orange, in memory only.
+Only a completed counts receipt is written, outside repositories. No judge or file view.
 
 Lists the cameras (`wearreport.registry`), fetches one sweep in memory
 (`wearreport.fetch`), runs the detector with its default thresholds, and samples up to N
@@ -60,8 +66,9 @@ thread instead of select(), and the handled signals are SIGINT, SIGTERM and SIGB
 The static privacy guard exempts exactly this file from its binary-open rules
 (`IMAGE_WRITE_EXEMPTION` in scripts/privacy_guard.py); every other rule still applies,
 and no other engine module may import this one. The tool refuses to run when `CI` or
-`GITHUB_ACTIONS` is non-empty, and when the temporary directory lies inside this
-repository or any git work tree, before any network access.
+`GITHUB_ACTIONS` is non-empty. Modes using the temporary directory reject a path inside
+this repository or any git work tree before network access. The umbrella check uses no
+temporary directory and requires an existing output directory outside repositories.
 
 With `--judge NAME` (a DeepInfra model of `judge_hosted.DEEPINFRA`; crops mode only), once
 the reviewer has finished and the judgements are valid, the same crops are sent to that
@@ -166,7 +173,7 @@ import numpy.typing as npt
 from wearreport import detect, fetch, registry
 from wearreport._cv import cv2, encode_jpeg
 from wearreport.settings import SettingsError, load_settings
-from wearreport.tools import judge_hosted, pilot_heights
+from wearreport.tools import judge_hosted, label_window, pilot_heights
 
 if sys.platform == "win32":
     import ctypes
@@ -580,20 +587,21 @@ def _open_detector(model: str) -> tuple[detect.Detector, DetectorInfo]:
     return detector, _detector_info(path, detector.conf)
 
 
+def _london_cameras() -> list[registry.Camera]:
+    try:
+        return registry.list_cameras(load_settings().tfl_app_key)
+    except (registry.RegistryError, SettingsError) as exc:
+        raise SpotcheckError(f"cannot list cameras: {exc}") from None
+
+
 def live_pipeline(model: str) -> Pipeline:
     detector, info = _open_detector(model)
 
-    def cameras() -> list[registry.Camera]:
-        try:
-            return registry.list_cameras(load_settings().tfl_app_key)
-        except (registry.RegistryError, SettingsError) as exc:
-            raise SpotcheckError(f"cannot list cameras: {exc}") from None
-
     return Pipeline(
-        frames=lambda: sweep_frames(cameras()),
+        frames=lambda: sweep_frames(_london_cameras()),
         detector=detector,
         info=info,
-        camera_frames=lambda: sweep_camera_frames(cameras()),
+        camera_frames=lambda: sweep_camera_frames(_london_cameras()),
     )
 
 
@@ -1034,6 +1042,143 @@ def render_frame(
     for person, number in zip(persons, numbers, strict=True):
         _draw_box(image, person.box, scale, 0, 0, number)
     return image
+
+
+# One prediction per answer. Each retained frame and its ranked boxes are shared by
+# every target in it. Only the current composite is rendered, including on Backspace.
+UMBRELLA_CAP = 60
+UMBRELLA_FRAME_BYTES = 128 * 1024 * 1024  # retained pixels, separate from one fetch batch
+HIGHER_COLOUR = (0, 165, 255)  # orange, BGR
+UMBRELLA_LEGEND = (
+    "Green: target (detail and frame)    Orange: higher-ranked boxes in this frame\n"
+    "Y: open, no higher match    N: closed, other or duplicate    U: unclear\n"
+    "Backspace: undo    Q: stop without a receipt"
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class UmbrellaTarget:
+    frame_number: int
+    frame: Frame
+    ranked: tuple[detect.Detection, ...]
+    rank: int
+
+    @property
+    def target(self) -> detect.Detection:
+        return self.ranked[self.rank]
+
+    @property
+    def higher(self) -> tuple[detect.Detection, ...]:
+        return self.ranked[: self.rank]
+
+
+@dataclass(frozen=True, slots=True)
+class _UmbrellaSweep:
+    listed: int
+    decoded: int
+    errors: Counter[fetch.ErrorKind]
+    candidates: int
+    selected: tuple[UmbrellaTarget, ...]
+
+
+def _umbrella_sweep(
+    cameras: Sequence[registry.Camera], detector: FrameDetector, seed: int
+) -> _UmbrellaSweep:
+    """One request per listing in registry order. Sample over boxes, never frames."""
+    listed = len(cameras)
+    if (
+        not listed
+        or len({camera.id for camera in cameras}) != listed
+        or len({camera.image_url for camera in cameras}) != listed
+    ):
+        raise SpotcheckError("expected a nonempty list of distinct cameras")
+    _progress(f"{listed} cameras listed")
+    rng = random.Random(seed)  # noqa: S311  (repeatable reservoir sampling)
+    kept: list[tuple[int, UmbrellaTarget]] = []
+    errors: Counter[fetch.ErrorKind] = Counter()
+    decoded = seen = 0
+    # Consume at most one batch at once. A short response is an interrupted sweep,
+    # even if the frames returned so far would clear the coverage threshold.
+    for start in range(0, listed, fetch.CONCURRENCY):
+        batch = cameras[start : start + fetch.CONCURRENCY]
+        results = fetch.fetch_sweep(batch)
+        if len(results) != len(batch):
+            raise SpotcheckError("incomplete camera sweep")
+        for camera, result in zip(batch, results, strict=True):
+            if camera.id != result.camera_id:
+                raise SpotcheckError("camera sweep returned an unexpected result")
+            if result.frame is None:
+                if result.error is None or result.error not in fetch.ERROR_KINDS:
+                    raise SpotcheckError("missing frame outcome")
+                errors[result.error] += 1
+                continue
+            if result.error is not None:
+                raise SpotcheckError("conflicting frame outcomes")
+            decoded += 1
+            predictions = detector.detect(result.frame)
+            # Python's stable sort preserves detector order on a tie. Retain the
+            # complete ranking, including boxes later evicted from the sample.
+            ranked = tuple(
+                sorted((d for d in predictions if d.label == "umbrella"), key=lambda d: -d.score)
+            )
+            for rank in range(len(ranked)):
+                seen += 1
+                slot = seen - 1 if seen <= UMBRELLA_CAP else rng.randrange(seen)
+                if slot < UMBRELLA_CAP:
+                    target = UmbrellaTarget(decoded, result.frame, ranked, rank)
+                    if slot == len(kept):
+                        kept.append((seen, target))
+                    else:
+                        kept[slot] = (seen, target)
+            retained = {t.frame_number: t.frame.nbytes for _, t in kept}
+            if sum(retained.values()) > UMBRELLA_FRAME_BYTES:
+                raise SpotcheckError("sample exceeds the in-memory frame budget")
+        del results
+        if _due(start + len(batch), listed):
+            _progress(f"processed {start + len(batch)} of {listed}, {decoded} decoded")
+    if decoded + errors.total() != listed or 10 * decoded < 9 * listed:
+        raise SpotcheckError(f"insufficient coverage: decoded {decoded} of {listed} listed frames")
+    selected = tuple(t for _, t in sorted(kept, key=lambda pair: pair[0]))
+    return _UmbrellaSweep(listed, decoded, errors, seen, selected)
+
+
+def render_umbrella(item: UmbrellaTarget) -> Frame:
+    """Green detail beside the same target in its frame, with higher ranks in orange."""
+    height, width = item.frame.shape[:2]
+
+    def panel(left: int, top: int, right: int, bottom: int, *, context: bool) -> Frame:
+        w, h = right - left, bottom - top
+        # Bound both axes before resizing, even for extremely thin source frames.
+        scale = min(2, 704 / w, 576 / h) if context else min(MAX_CROP_SCALE, 320 / w, 400 / h)
+        size = max(1, round(w * scale)), max(1, round(h * scale))
+        mode = cv2.INTER_AREA if scale < 1 else cv2.INTER_NEAREST
+        image = np.asarray(
+            cv2.resize(item.frame[top:bottom, left:right], size, interpolation=mode), dtype=np.uint8
+        )
+
+        def outline(d: detect.Detection, colour: tuple[int, int, int]) -> None:
+            x1, y1, x2, y2 = d.box
+            x = max(0, min(size[0] - 1, math.floor((x1 - left) * size[0] / w)))
+            y = max(0, min(size[1] - 1, math.floor((y1 - top) * size[1] / h)))
+            end_x = max(x, math.ceil((x2 - left) * size[0] / w) - 1)
+            end_y = max(y, math.ceil((y2 - top) * size[1] / h) - 1)
+            cv2.rectangle(image, (x, y), (end_x, end_y), colour, 1)
+
+        if context:
+            for higher in item.higher:
+                outline(higher, HIGHER_COLOUR)
+        outline(item.target, BOX_COLOUR)
+        return image
+
+    detail = panel(*crop_bounds(item.target.box, width, height), context=False)
+    frame = panel(0, 0, width, height, context=True)
+    rows = max(len(detail), len(frame))
+    offset = detail.shape[1] + 8
+    result = np.full((rows, offset + frame.shape[1], 3), 32, dtype=np.uint8)
+    for image, x in ((detail, 0), (frame, offset)):
+        y = (rows - len(image)) // 2
+        result[y : y + len(image), x : x + image.shape[1]] = image
+    return result
 
 
 def _file_name(kind: str, number: int) -> str:
@@ -1928,13 +2073,14 @@ def _import_tkinter() -> ModuleType:
 
 
 class WindowReviewer:
-    """Shows each crop in one tkinter window, straight from memory, and records the keys
+    """Shows each target in one tkinter window, straight from memory, and records the keys
     pressed. A detection check (`judge`) takes one key per crop: Enter or Space a
     pedestrian, `n` not a person, `v` a person in a vehicle, `u` cannot tell, Backspace back
     one crop; crops mode only. An attribute session (`attributes`) asks
     ATTRIBUTE_QUESTIONS about each crop, one at a time: `y`, `n` or `u` answers the
     question on screen, `x` rejects the crop, Backspace goes back one answer. In both, `q`
-    or closing the window stop. With `confirm_stop`, a first `q` only asks, in the header
+    or closing the window stop. Umbrella checks use Y/N/U for one prediction at a time.
+    With `confirm_stop`, a first `q` only asks, in the header
     line: a second `q` stops, and any other key dismisses the question and is ignored.
 
     Nothing is written: each crop is encoded to PNG in memory and given to a PhotoImage
@@ -1972,15 +2118,16 @@ class WindowReviewer:
             return {}
         return self._in_window(_AttributeWindow, items, deadline)
 
-    def _in_window[R](
-        self, kind: type[_Window[R]], items: Sequence[ReviewItem], deadline: float
-    ) -> R:
+    def umbrellas(self, items: Sequence[UmbrellaTarget], deadline: float) -> list[str]:
+        return self._in_window(_UmbrellaWindow, items, deadline) if items else []
+
+    def _in_window[R, I](self, kind: type[_Window[R, I]], items: Sequence[I], deadline: float) -> R:
         tk = _import_tkinter()
         try:
             root = tk.Tk()
         except tk.TclError as exc:
             raise SpotcheckError(f"cannot open the review window: {exc}") from None
-        window: _Window[R] | None = None
+        window: _Window[R, I] | None = None
         try:
             window = kind(tk, root, items, deadline, self.confirm_stop)
             window.fit_screen = self.fit_screen
@@ -2010,8 +2157,8 @@ class WindowReviewer:
                 gc.collect()
 
 
-class _Window[R]:
-    """One review in one window: what both kinds share. A subclass binds its answer keys,
+class _Window[R, I]:
+    """One review in one window. A subclass binds its answer keys,
     shows the current crop, and says what the review returns."""
 
     legend = WINDOW_LEGEND
@@ -2021,7 +2168,7 @@ class _Window[R]:
         self,
         tk: ModuleType,
         root: tkinter.Tk,
-        items: Sequence[ReviewItem],
+        items: Sequence[I],
         deadline: float,
         confirm_stop: bool = False,
     ) -> None:
@@ -2106,14 +2253,14 @@ class _Window[R]:
             raise ReviewAborted("the review window was closed")
         return self._result()
 
-    def _picture(self, item: ReviewItem) -> None:
-        height, width = item.image.shape[:2]
+    def _picture(self, image: Frame) -> None:
+        height, width = image.shape[:2]
         if self.fit_screen:
             max_height = max(1, self.root.winfo_screenheight() - WINDOW_CHROME_PX)
             max_width = max(1, self.root.winfo_screenwidth() - WINDOW_SCREEN_MARGIN_PX)
-            data = _png_base64(display_image(item.image, max_height, max_width))
+            data = _png_base64(display_image(image, max_height, max_width))
         else:
-            data = _png_data(item.image, window_scale(height, width))
+            data = _png_data(image, window_scale(height, width))
         self.photo = self.tk.PhotoImage(master=self.root, data=data, format="png")
         self.picture.configure(image=self.photo)
 
@@ -2144,7 +2291,7 @@ class _Window[R]:
         self.outcome = None
 
 
-class _ReviewWindow(_Window[dict[int, Judgement]]):
+class _ReviewWindow(_Window[dict[int, Judgement], ReviewItem]):
     """A detection check: one key per crop."""
 
     def __init__(
@@ -2170,7 +2317,7 @@ class _ReviewWindow(_Window[dict[int, Judgement]]):
 
     def _show(self) -> None:
         item = self.items[self.index]
-        self._picture(item)
+        self._picture(item.image)
         self.header.configure(
             text=f"Image {item.number} ({_describe(item)}): {self.index + 1} of {len(self.items)}"
         )
@@ -2195,7 +2342,7 @@ class _ReviewWindow(_Window[dict[int, Judgement]]):
         self._show()
 
 
-class _AttributeWindow(_Window[dict[int, str | None]]):
+class _AttributeWindow(_Window[dict[int, str | None], ReviewItem]):
     """An attribute session: one key per question, the question on screen above the crop.
     The keys pressed are kept in order, and the answers are replayed from them
     (`attribute_state`), so Backspace can undo any answer, an `x` included."""
@@ -2230,7 +2377,7 @@ class _AttributeWindow(_Window[dict[int, str | None]]):
         index = len(finished)
         item = self.items[index]
         if self.shown != index:
-            self._picture(item)
+            self._picture(item.image)
             self.shown = index
         self.header.configure(text=f"Crop {item.number}: {index + 1} of {len(self.items)}")
         _name, text = ATTRIBUTE_QUESTIONS[len(current)]
@@ -2254,6 +2401,56 @@ class _AttributeWindow(_Window[dict[int, str | None]]):
             return
         self.presses.pop()
         self._show()
+
+
+class _UmbrellaWindow(_Window[list[str], UmbrellaTarget]):
+    """A single open-umbrella question. Context never receives an answer."""
+
+    legend = UMBRELLA_LEGEND
+
+    def _bind_answers(self) -> None:
+        self.answers: list[str] = []
+        for answer in ("y", "n", "u"):
+            for key in (answer, answer.upper()):
+                self._bind_key(key, functools.partial(self._answer, answer))
+
+    def _show(self) -> None:
+        index = len(self.answers)
+        item = self.items[index]
+        self._picture(render_umbrella(item))
+        self.header.configure(
+            text=f"Umbrella {index + 1} of {len(self.items)}   |   "
+            f"Open, with no higher match?   ({item.rank} higher)"
+        )
+
+    def _answer(self, answer: str) -> None:
+        if self.done or self.outcome is not None:
+            return
+        if time.monotonic() >= self.deadline:
+            self._timeout()
+            return
+        self.answers.append(answer)
+        if len(self.answers) == len(self.items):
+            self.done = True
+            self.root.quit()
+        else:
+            self._show()
+
+    def _back(self) -> None:
+        if self.done or self.outcome is not None or not self.answers:
+            return
+        self.answers.pop()
+        self._show()
+
+    def _finish(self, outcome: BaseException) -> None:
+        # A close or signal in the last answer's callback still aborts the review.
+        # Tk has not yet handed the completed batch back to the caller.
+        if self.outcome is None:
+            self.outcome = outcome
+        self.root.quit()
+
+    def _result(self) -> list[str]:
+        return self.answers
 
 
 # The paired judge ---------------------------------------------------------------------
@@ -2758,6 +2955,193 @@ def _write_new(
     raise SpotcheckError(f"{where} already holds {MAX_FILES_PER_DAY} files for {day}")
 
 
+# Local umbrella audit ------------------------------------------------------------------
+
+
+def _confirmed_umbrellas(shown: int, tp: int, fp: int, u: int) -> int:
+    if any(type(count) is not int or count < 0 for count in (shown, tp, fp, u)):
+        raise ValueError("counts must be nonnegative integers")
+    if shown != tp + fp + u:
+        raise ValueError("answers must account for every target")
+    return tp + fp
+
+
+def umbrella_passes(shown: int, tp: int, fp: int, u: int) -> bool | None:
+    """Compare a completed, pooled cohort once. No individual receipt gets a verdict."""
+    n = _confirmed_umbrellas(shown, tp, fp, u)
+    return 5 * tp >= 4 * n if n >= 30 else None
+
+
+def _umbrella_directory(name: str) -> tuple[Path, os.stat_result]:
+    """Require an existing, writable local directory outside Git, including worktrees."""
+    problem = "--out-dir must be an existing writable directory outside repositories"
+    if not name.strip() or name.replace("\\", "/").startswith("//"):
+        raise SpotcheckError(problem)
+    raw = Path(name)
+    if WINDOWS and (":" in name[len(raw.drive) :] or (raw.drive and not raw.root)):
+        raise SpotcheckError(problem)
+    try:
+        path = raw.resolve(strict=True)
+        info = path.stat()
+        if not stat.S_ISDIR(info.st_mode) or not os.access(path, os.W_OK | os.X_OK):
+            raise SpotcheckError(problem)
+        if path.is_relative_to(REPO_ROOT):
+            raise SpotcheckError(problem)
+        for parent in (path, *path.parents):
+            if (
+                parent.name.casefold() == ".git"
+                or os.path.lexists(parent / ".git")
+                or (
+                    (parent / "HEAD").is_file()
+                    and (parent / "objects").is_dir()
+                    and (parent / "refs").is_dir()
+                )
+            ):
+                raise SpotcheckError(problem)
+    except (OSError, RuntimeError, ValueError):
+        raise SpotcheckError(problem) from None
+    return path, info
+
+
+def _write_umbrella_receipt(
+    destination: tuple[Path, os.stat_result],
+    started: datetime.datetime,
+    receipt: Mapping[str, object],
+    guard: _SignalGuard,
+) -> str:
+    """Create one exclusive text file. No temporary directory, overwrite or partial review."""
+    folder, original = destination
+    payload = json.dumps(receipt, indent=2, allow_nan=False) + "\n"
+    stem = started.strftime("umbrella-%Y-%m-%dT%H%M%SZ")
+
+    def check_directory() -> None:
+        current, info = _umbrella_directory(str(folder))
+        if current != folder or not os.path.samestat(original, info):
+            raise SpotcheckError("output directory changed during review")
+
+    check_directory()
+    for attempt in range(1, MAX_FILES_PER_DAY + 1):
+        name = f"{stem}.json" if attempt == 1 else f"{stem}-{attempt}.json"
+        path = folder / name
+        created: os.stat_result | None = None
+        try:
+            # Defer interruption until the stream is closed. If interrupted during
+            # the write, remove only this run's file and propagate the interruption.
+            with guard.critical():
+                try:
+                    stream = path.open("x", encoding="utf-8")
+                except FileExistsError:
+                    continue
+                with stream:
+                    created = os.fstat(stream.fileno())
+                    check_directory()
+                    stream.write(payload)
+                if not os.path.samestat(created, path.lstat()):
+                    raise SpotcheckError("output file changed during save")
+            guard.stop()
+            return name
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                if created is not None and os.path.samestat(created, path.lstat()):
+                    path.unlink()
+            raise
+    raise SpotcheckError("no unused receipt name available")
+
+
+def _umbrella_review(
+    reviewer: WindowReviewer, items: tuple[UmbrellaTarget, ...], seconds: float, guard: _SignalGuard
+) -> list[str]:
+    if not items:
+        return []
+    _progress(f"opening the review: {len(items)} umbrella prediction(s)")
+    # On Windows in Python 3.12, monotonic() can advance only once per system
+    # tick. Also measure high-resolution elapsed time for sub-tick deadlines.
+    started = time.perf_counter()
+    deadline = time.monotonic() + seconds
+
+    def check_time() -> None:
+        if time.monotonic() >= deadline or time.perf_counter() - started >= seconds:
+            raise ReviewTimeout
+
+    check_time()
+    guard.alarm(seconds)
+    try:
+        answers = reviewer.umbrellas(items, deadline)
+        # A busy Tk callback can return after expiry, before the alarm is delivered.
+        check_time()
+    finally:
+        guard.alarm(0)
+    if (
+        not isinstance(answers, list)
+        or len(answers) != len(items)
+        or any(a not in ("y", "n", "u") for a in answers)
+    ):
+        raise SpotcheckError("incomplete or invalid umbrella review")
+    return answers
+
+
+def _umbrella_session(
+    args: argparse.Namespace,
+    reviewer: WindowReviewer,
+    guard: _SignalGuard,
+    clock: Callable[[], datetime.datetime],
+    opener: DetectorOpener,
+) -> int:
+    output = _umbrella_directory(args.out_dir)
+    started = clock().astimezone(datetime.UTC)
+    if not label_window.can_start("london", started):
+        raise SpotcheckError("requires daylight and a London start from 09:30 to before 15:00")
+    detector, info = opener(args.model)
+    nms = getattr(detector, "nms", None)
+    if (
+        info.model != "yolox_m"
+        or info.sha256 != detect.MODEL_SHA256["yolox_m.onnx"]
+        or info.conf != detect.DEFAULT_CONF
+        or getattr(detector, "conf", None) != info.conf
+        or nms != detect.DEFAULT_NMS
+    ):
+        raise SpotcheckError("expected verified YOLOX-m with production thresholds")
+    if not label_window.can_start("london", clock()):
+        raise SpotcheckError("London window closed before the camera listing")
+    cameras = _london_cameras()
+    if not label_window.can_start("london", clock()):
+        raise SpotcheckError("London window closed before the sweep")
+    sweep = _umbrella_sweep(cameras, detector, args.seed)
+    shown = len(sweep.selected)
+    answers = _umbrella_review(reviewer, sweep.selected, args.timeout, guard)
+    ended = clock().astimezone(datetime.UTC)
+    if ended < started:
+        raise SpotcheckError("clock moved backwards during the session")
+    tp, fp, u = answers.count("y"), answers.count("n"), answers.count("u")
+    n = _confirmed_umbrellas(shown, tp, fp, u)
+    receipt = {
+        "schema_version": 1,
+        "started_at": started.isoformat().replace("+00:00", "Z"),
+        "ended_at": ended.isoformat().replace("+00:00", "Z"),
+        "source": "london",
+        "detector": info.model,
+        "sha256": info.sha256,
+        "confidence": info.conf,
+        "nms": nms,
+        "cap": UMBRELLA_CAP,
+        "seed": args.seed,
+        "cameras_listed": sweep.listed,
+        "frames_decoded": sweep.decoded,
+        "errors": {kind: sweep.errors[kind] for kind in fetch.ERROR_KINDS},
+        "frames_reviewed": len({t.frame_number for t in sweep.selected}),
+        "candidates": sweep.candidates,
+        "shown": shown,
+        "tp": tp,
+        "fp": fp,
+        "u": u,
+        "n": n,
+        "precision": tp / n if n else None,
+    }
+    name = _write_umbrella_receipt(output, started, receipt, guard)
+    print(f"Receipt {name}: {sweep.candidates} candidates, {shown} shown, n={n}, U={u}")
+    return 0
+
+
 # Command line -------------------------------------------------------------------------
 
 
@@ -2796,7 +3180,13 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--n", type=_count(1, MAX_N), required=True, help="frames to sample")
+    scope = ap.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--n", type=_count(1, MAX_N), help="frames to sample")
+    scope.add_argument(
+        "--umbrella-check",
+        action="store_true",
+        help="review up to 60 London umbrella predictions in a local window",
+    )
     ap.add_argument("--mode", choices=MODES, default="crops")
     ap.add_argument(
         "--min-persons",
@@ -2906,7 +3296,38 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     session and `--bbox` without either are usage errors: exit 2 with the usage, as
     argparse's own."""
     ap = build_parser()
-    args = ap.parse_args(argv)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    args = ap.parse_args(tokens)
+    if args.umbrella_check:
+        if args.mode == "frames":
+            ap.error(WINDOW_FRAMES_REFUSAL)
+        allowed = {
+            "--umbrella-check",
+            "--view",
+            "--seed",
+            "--out-dir",
+            "--confirm-stop",
+            "--timeout",
+            "--mode",
+            "--model",
+            "--source",
+        }
+        options = [token.partition("=")[0] for token in tokens if token.startswith("--")]
+        if len(options) != len(set(options)) or not set(options) <= allowed:
+            ap.error("unsupported or repeated option for --umbrella-check")
+        if (
+            args.view != "window"
+            or "--out-dir" not in options
+            or not args.out_dir
+            or args.seed is None
+            or args.seed < 0
+        ):
+            ap.error("--umbrella-check needs --view window, --out-dir and a nonnegative --seed")
+        if args.source != "london" or args.model != "yolox_m.onnx":
+            ap.error("--umbrella-check requires London and yolox_m.onnx")
+        if args.timeout > DEFAULT_TIMEOUT_S:
+            ap.error("--umbrella-check allows at most 1800 seconds")
+        return args
     if args.source == "austin" and not args.attributes:
         ap.error(AUSTIN_ATTRIBUTES_ONLY)
     if args.source == "calgary" and not args.attributes:
@@ -3135,6 +3556,20 @@ def _run(
 ) -> int:
     mode: Mode = args.mode
     clock = clock or _utcnow
+    if getattr(args, "umbrella_check", False):
+        if pipeline is not None:
+            raise SpotcheckError("umbrella checks require a complete London camera listing")
+        if reviewer is None:
+            reviewer = WindowReviewer()
+        if not isinstance(reviewer, WindowReviewer):
+            raise SpotcheckError("umbrella checks require the local review window")
+        reviewer.guard = guard
+        reviewer.confirm_stop = args.confirm_stop
+        reviewer.fit_screen = True
+        try:
+            return _umbrella_session(args, reviewer, guard, clock, opener or _open_detector)
+        except (detect.DetectorError, ValueError, OSError, MemoryError, cv2.error) as exc:
+            raise SpotcheckError(f"umbrella check failed ({type(exc).__name__})") from None
     if args.attributes:
         view = attribute_view(args)
         reviewer = _confirming(args, view, reviewer)
