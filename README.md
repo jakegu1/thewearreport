@@ -1,32 +1,22 @@
 # The Wear Report — engine
 
-> Pre-release: the pipeline is being built and nothing is published yet. Site: thewearreport.com (not live yet).
-
-An open pipeline that measures **what people actually wear outside**. It uses public
-traffic cameras and publishes **aggregate statistics only**, for example "at 12 °C,
-71% of people seen wore a coat (n = 4,210)". It never stores images, never identifies
-anyone and never tracks individuals.
+[The Wear Report](https://thewearreport.com/) uses public traffic cameras to study what people wear outside. This repository publishes numeric sweep totals and spot-check records. It publishes no camera images or crops. The pipeline does not identify or track people.
 
 ## How it works
 
-1. **Fetch.** During daytime, fetch the latest still frame from each of London's
-   ~800 TfL JamCam traffic cameras. Frames are held in memory only.
-2. **Detect.** Find people and umbrellas on CPU with
-   [YOLOX-s](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0) via ONNX Runtime.
-3. **Classify.** Classify a few coarse attributes per detected person: outer layer
-   (coat or jacket) yes/no, bare legs yes/no. Nothing finer than that.
-4. **Aggregate.** Combine the counts with the current weather and publish per-sweep and
-   daily aggregates. Images and crops are discarded as soon as they are processed.
+1. **Fetch.** During the day, fetch available London TfL JamCam stills into memory.
+2. **Detect.** The default detector is [YOLOX-m](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0) on CPU via ONNX Runtime.
+3. **Review.** In separate spot checks a human reviewer labels outerwear, bare legs and open umbrellas.
+4. **Aggregate.** Combine sweep counts with the Met Office forecast. The site uses the human clothing labels for its temperature-band shares.
 
 The full method, including its known biases and limits, is in
 [METHODOLOGY.md](./METHODOLOGY.md).
 
 ## Privacy
 
-- Frames and person crops exist only in memory and are never written to disk, logs,
-  caches, artifacts or git.
+- Ordinary sweeps and window-mode checks keep camera images in memory. The separate file viewer uses a temporary review directory that it removes on normal exit. A forced shutdown can leave files behind.
 - No face detection, face recognition, re-identification or tracking across frames.
-- Only aggregate counts are published.
+- The [spot-check files](./spotchecks/) include detection heights and labels. Some include model answers and separate per-camera counts. No images are published.
 
 [METHODOLOGY.md § Privacy](./METHODOLOGY.md#privacy) describes the rules in full. CI
 enforces them: a static check blocks image-writing calls, and an end-to-end test
@@ -34,8 +24,7 @@ asserts that a sweep creates no files except its aggregate output.
 
 ## Data
 
-Aggregates will be published on the `data` branch as one JSON record per sweep, with a
-JSON Schema. The records concatenate into JSON Lines.
+The `data` branch contains one JSON record per sweep. The records concatenate into JSON Lines.
 The data license is in [DATA-LICENSE.md](./DATA-LICENSE.md).
 
 Powered by TfL Open Data. Powered by Met Office data. US weather from the National

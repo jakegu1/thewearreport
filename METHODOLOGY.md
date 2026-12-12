@@ -35,7 +35,8 @@ From spot checks we record, for each person shown:
   sleeves (overcoats, puffer jackets, raincoats, blazers, denim, leather and fleece jackets); no if
   it is a T-shirt, shirt, sweater, cardigan, hoodie (with or without a zip) or a sleeveless vest;
   "can't tell" otherwise.
-- **Bare legs:** yes for shorts or a short skirt.
+- **Bare legs.** Yes for shorts or a short skirt.
+- **Open umbrella.** The reviewer also records whether the person appears to be holding one. Checking a person and checking whether a detected umbrella is real answer different questions.
 
 We do not measure anything finer (colours, brands, sleeve length). At this image size it is not
 reliable.
@@ -49,9 +50,9 @@ reliable.
 | Detect | YOLOX-m (Apache-2.0) runs on CPU and finds people and umbrellas. |
 | Count | People at least 31 pixels tall are counted. Sweeps that start when the sun is more than 6° below the horizon are not counted. |
 | Weather | Each sweep is joined to the Met Office hourly forecast nearest to it. |
-| Spot checks | A person runs one pass over a current sweep of London cameras. Every person at least 46 pixels tall is shown, one crop at a time, in a window on their own computer, and is answered. Only the answers and each crop's height in pixels are kept. |
+| Spot checks | A reviewer looks at detections at least 46 pixels tall on their computer. They can reject a detection or mark each attribute yes, no or unclear. |
 | Join | Each spot check takes the temperature of the counted sweep that started closest to it, within 20 minutes. Spot checks with no such sweep are left out. |
-| Publish | Counts and answers are added up by temperature band. Only these totals are published. |
+| Publish | The site groups observations by temperature. Clothing percentages use human answers alone. The public repository also includes individual spot-check answers and box heights. |
 
 Since 4 October 2026, spot checks start between 09:30 and 15:00 London time, at most four a day and
 at least 30 minutes apart. Four earlier pilot spot checks (30 September to 2 October 2026) started
@@ -77,8 +78,7 @@ spot checks were made at each hour of the day.
   people (39%) could be judged for an outer layer. If people in coats were easier or harder to judge
   than others, the percentage would lean one way.
 - **One person checks.** All answers so far come from one person following the written rules above.
-  How consistently those rules are applied has not been measured yet; a repeat-crop check is planned
-  before we publish any study.
+  On 4 December 2026, the same reviewer assessed four of 40 London crops a second time, without being told which ones were repeated. Three were marked “coat or jacket” both times. One was excluded both times. None of the four was initially marked “no coat or jacket” or “unclear.” This small check gives limited evidence about consistency across categories.
 - **Near the camera, on roads.** Traffic cameras watch roads, so people close to the camera are
   over-represented and distant people are missed. Detection depends on distance, not clothing, so
   this should change the counts more than the shares.
@@ -96,24 +96,14 @@ spot checks were made at each hour of the day.
   the 300 boxes, including rain, that we planned before launch. We plan to re-check 100 boxes a
   month (first by 31 October 2026) and after every change to the detector.
 - **Umbrellas:** to be checked during rain (at least 30 umbrellas) before umbrella figures appear.
-- **Automatic clothing labels:** from 30 September to 3 October 2026, the same crops were also sent
-  to an open-weights vision model (Qwen3-VL, hosted by DeepInfra). On 132 crops a person could not
-  judge, it still gave an answer on 97; of its "coat" answers checked against a person's, 9 of 14
-  were right. It is not used for any published number.
+- **Automatic clothing labels.** Our first four London clothing checks took place on 30 September and 1 October 2026. We compared crops with both a human and a Qwen3-VL answer. Across all recorded heights, including one night session, the model gave a definite answer on 97 of 132 crops where the reviewer could not tell whether the person wore a coat or jacket. Among daylight observations at least 46 pixels tall with a clear human answer, the reviewer agreed with 9 of 14 model calls of a coat or jacket. These counts describe that early test. Further comparisons followed. We use only human answers for the clothing percentages.
 
 ## Privacy
 
-1. Camera frames and person crops exist only in memory. They are never written to disk, logs,
-   caches, CI artifacts, git or analytics services. Spot checks use the tool's window mode, which
-   writes no file.
+1. Sweeps and ordinary window-mode spot checks keep camera images in memory. The separate file viewer uses a temporary review directory and removes it on normal exit. A forced shutdown can leave files behind. No camera media belongs in logs, caches, CI artifacts, git or analytics services.
 2. No face detection, face recognition, re-identification, or tracking of anyone across frames.
-3. Only totals of counts and answers are published. The site never shows camera images or crops.
-   To see a camera, follow the link to TfL's own camera page.
-4. Spot checks run on the checker's own computer. For tests of automatic labels, crops of single
-   people may be sent, in memory, to an open-weights vision model at a hosting provider whose terms
-   exclude storing, logging or training on them. They may also be passed, in memory, to a small
-   open-weights image model on the checker's computer, which keeps only its answers and running
-   totals, never images or per-person image features. The spot-check tool refuses to run in CI.
+3. Camera images and crops are never published. The public [spot-check files](https://github.com/jakegu1/thewearreport/tree/main/spotchecks) include session start times, detection heights in pixels and labels. In clothing checks we publish the human answers for each retained observation and model answers where available. The rows are sorted by height and answers. Some files give separate per-camera counts of detections shown, rejected and clear enough to assess for outerwear. Those totals are listed by camera ID in London and by still-image URL in Calgary. No camera identifier appears in an individual answer row.
+4. In multiple sessions in London and Calgary, separate from the private Calgary queue, a person labelled the crops first. Our software then sent crops centred on individual detections to Qwen3-VL, an open-weights model hosted by DeepInfra. A crop can include background and nearby people. [DeepInfra’s terms](https://deepinfra.com/terms) describe a zero data retention policy for models it hosts and list exceptions in section 7(b). A separate local model can check whether a detection shows a person. The tool refuses live checks in CI.
 
 CI enforces rule 1 for sweeps: a static check blocks image-writing calls in the engine, and an
 end-to-end test runs a full sweep against a local fake camera server and checks that no image bytes
@@ -131,7 +121,7 @@ are left anywhere. The detector's runtime has its telemetry switched off.
 
 - 2026-10 — Coat and bare-legs percentages come from hand spot checks only (one person, written
   rules, crops at least 46 pixels tall); display rule set to 200 people, 10 spot checks and 5 days.
-  An automatic vision model was tested and is not used. Counts are described as detections per
+  We tested a vision model and kept it out of the clothing percentages. Counts are described as detections per
   sweep; the weather is a forecast.
 - 2026-09 — Detection precision measured by hand: 207 of 208 near-field boxes were people. Counts
   limited to people at least 31 pixels tall.
