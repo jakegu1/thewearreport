@@ -1050,7 +1050,7 @@ UMBRELLA_CAP = 60
 UMBRELLA_FRAME_BYTES = 128 * 1024 * 1024  # retained pixels, separate from one fetch batch
 HIGHER_COLOUR = (0, 165, 255)  # orange, BGR
 UMBRELLA_LEGEND = (
-    "Green: target (detail and frame)    Orange: higher-ranked boxes in this frame\n"
+    "Green: target    Orange: higher ranks    Check whether both mark the same umbrella.\n"
     "Y: open, no higher match    N: closed, other or duplicate    U: unclear\n"
     "Backspace: undo    Q: stop without a receipt"
 )
@@ -1143,13 +1143,19 @@ def _umbrella_sweep(
 
 
 def render_umbrella(item: UmbrellaTarget) -> Frame:
-    """Green detail beside the same target in its frame, with higher ranks in orange."""
+    """Show detail and two equal-scale views of the same frame. Separate outlines
+    keep both locations visible even when clipping maps them to identical pixels."""
     height, width = item.frame.shape[:2]
+    # Two native London frames and a detail pane fit a scaled laptop display.
+    frame_w, frame_h, detail_w, gap = 352, 288, 320, 4
 
-    def panel(left: int, top: int, right: int, bottom: int, *, context: bool) -> Frame:
+    def panel(
+        left: int, top: int, right: int, bottom: int, kind: Literal["detail", "target", "higher"]
+    ) -> Frame:
         w, h = right - left, bottom - top
         # Bound both axes before resizing, even for extremely thin source frames.
-        scale = min(2, 704 / w, 576 / h) if context else min(MAX_CROP_SCALE, 320 / w, 400 / h)
+        limit, pane_w = (MAX_CROP_SCALE, detail_w) if kind == "detail" else (2, frame_w)
+        scale = min(limit, pane_w / w, frame_h / h)
         size = max(1, round(w * scale)), max(1, round(h * scale))
         mode = cv2.INTER_AREA if scale < 1 else cv2.INTER_NEAREST
         image = np.asarray(
@@ -1162,22 +1168,32 @@ def render_umbrella(item: UmbrellaTarget) -> Frame:
             y = max(0, min(size[1] - 1, math.floor((y1 - top) * size[1] / h)))
             end_x = max(x, math.ceil((x2 - left) * size[0] / w) - 1)
             end_y = max(y, math.ceil((y2 - top) * size[1] / h) - 1)
-            cv2.rectangle(image, (x, y), (end_x, end_y), colour, 1)
+            cv2.rectangle(image, (x, y), (end_x, end_y), colour, 1 if kind == "detail" else 2)
 
-        if context:
+        if kind == "higher":
             for higher in item.higher:
                 outline(higher, HIGHER_COLOUR)
-        outline(item.target, BOX_COLOUR)
+        else:
+            outline(item.target, BOX_COLOUR)
         return image
 
-    detail = panel(*crop_bounds(item.target.box, width, height), context=False)
-    frame = panel(0, 0, width, height, context=True)
-    rows = max(len(detail), len(frame))
-    offset = detail.shape[1] + 8
-    result = np.full((rows, offset + frame.shape[1], 3), 32, dtype=np.uint8)
-    for image, x in ((detail, 0), (frame, offset)):
+    detail = panel(*crop_bounds(item.target.box, width, height), "detail")
+    target = panel(0, 0, width, height, "target")
+    context = panel(0, 0, width, height, "higher")
+    rows = frame_h + 64
+    cols = detail_w + 2 * (gap + frame_w)
+    result = np.full((rows, cols, 3), 32, dtype=np.uint8)
+    left = 0
+    for image, span, title in (
+        (detail, detail_w, "Target detail"),
+        (target, frame_w, "Target in frame"),
+        (context, frame_w, f"Higher-ranked boxes ({item.rank})"),
+    ):
+        _label(result, title, left + 4, 28)
+        x = left + (span - image.shape[1]) // 2
         y = (rows - len(image)) // 2
         result[y : y + len(image), x : x + image.shape[1]] = image
+        left += span + gap
     return result
 
 
@@ -2459,7 +2475,7 @@ class _UmbrellaWindow(_Window[list[str], UmbrellaTarget]):
         self._picture(render_umbrella(item))
         self.header.configure(
             text=f"Umbrella {index + 1} of {len(self.items)}   |   "
-            f"Open, with no higher match?   ({item.rank} higher)"
+            "Open, with no higher-ranked match?"
         )
         self.root.after_idle(ready)
 

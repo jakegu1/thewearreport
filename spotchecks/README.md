@@ -227,9 +227,11 @@ additional prediction, a seeded reservoir draws uniformly from 1 through the pre
 number and replaces that slot if it falls in 1 through 60. The chosen targets are
 frozen and shown in traversal order after the entire sweep.
 
-The green box on the left shows the target in detail. The right panel locates it in
-the frame. Orange outlines mark higher-ranked predictions from the same frame,
-including any outside the sample. Judge the green target only.
+The left panel shows the target in detail. The middle and right panels show the same
+frame at the same scale. Green marks the target in the middle. Orange marks every
+higher-ranked prediction on the right, including any outside the sample. Separate
+views keep both locations visible when the outlines coincide. Judge only the green
+target. If you cannot tell whether the boxes mark the same open umbrella, use `U`.
 
 | Key | Decision |
 |---|---|
