@@ -94,7 +94,7 @@ def test_windows_workflow_only_adds_the_new_launcher_test_path() -> None:
     assert text.count(added) == 1
     before = text.replace(added, "")
     assert hashlib.sha256(before.encode("ascii")).hexdigest() == (
-        "6a5450dec6019e909c0833f474401097febe77a2718ae6aa614440c5c0a55f64"
+        "220a259d7859909c06b63a3dd83db64f3f649831fdc0c00bc4e1ca6730a9c0d2"
     )
     launcher = text.split("- name: Labelling launcher tests (T-067)", 1)[1]
     launcher = launcher.split("- name:", 1)[0]

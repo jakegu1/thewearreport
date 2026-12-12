@@ -43,6 +43,8 @@ then rerun it.
 
 ## Running a check
 
+For umbrella predictions, see [London umbrella prediction check](#london-umbrella-prediction-check---umbrella-check).
+
 ```bash
 sh scripts/fetch_model.sh --with-m     # YOLOX-m is the default model
 uv run python -m wearreport.tools.spotcheck --n 20 --reviewer NAME --record-boxes
@@ -50,7 +52,7 @@ uv run python -m wearreport.tools.spotcheck --n 20 --reviewer NAME --record-boxe
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--n N` | required | frames to sample (1 to 500) |
+| `--n N` | required except for `--umbrella-check` | frames to sample (1 to 500) |
 | `--mode crops\|frames` | `crops` | one image per detection, or one per frame |
 | `--min-persons K` | 3 | person detections a frame needs to be sampled |
 | `--seed S` | none | seed for the random sample, to repeat it |
@@ -195,6 +197,76 @@ statistics file.
   judge's counts so far and `status` `incomplete`.
 - `--judge` is refused with `--mode frames`, and with `--dry-run` unless the judge is a
   fake server on this machine (the tests' case): a dry run never calls DeepInfra.
+
+## London umbrella prediction check (`--umbrella-check`)
+
+Use this separate command only for a maintainer-approved sitting. Choose the seed before
+the sweep and supply a writable directory that already exists outside all repositories.
+
+```bash
+uv run python -m wearreport.tools.spotcheck --umbrella-check --view window --seed 31 --out-dir /path/to/receipts --confirm-stop
+```
+
+The seed must be a nonnegative integer. The optional `--timeout` is in seconds, greater
+than zero and at most 1800 (the default). The timer starts with the review. The only
+source and model are `--source london` and `--model yolox_m.onnx`, both defaults.
+Use the local window. File view, saved judgements, hosted judges, attribute options,
+`--mode frames`, `--dry-run`, `--reviewer`, `--n` and `--min-persons` are unavailable. The usual
+person and attribute commands still require `--n`.
+
+Start in daylight from 09:30 inclusive to 15:00 exclusive in Europe/London. Observe
+the existing daily limit and spacing between sittings manually. The command checks the
+start window and performs one sweep, with one attempt per listed camera and no restart.
+The verified detector uses the production thresholds (confidence 0.35 and NMS 0.45).
+Every surviving umbrella prediction is eligible, including those in frames without people.
+There is no person association or 46 px clothing cutoff in this measurement.
+
+The tool traverses the registry in order, then each frame in descending confidence,
+breaking ties by detector order. With 60 or fewer predictions, review them all. For each
+additional prediction, a seeded reservoir draws uniformly from 1 through the prediction
+number and replaces that slot if it falls in 1 through 60. The chosen targets are
+frozen and shown in traversal order after the entire sweep.
+
+The left panel shows the target in detail. The middle and right panels show the same
+frame at the same scale. Green marks the target in the middle. Orange marks every
+higher-ranked prediction on the right, including any outside the sample. Separate
+views keep both locations visible when the outlines coincide. Judge only the green
+target. If you cannot tell whether the boxes mark the same open umbrella, use `U`.
+
+| Key | Decision |
+|---|---|
+| `Y` | Clearly open umbrella with no higher-ranked box on that same umbrella (TP) |
+| `N` | Closed umbrella, another object, or a duplicate of a higher-ranked match (FP) |
+| `U` | Cannot tell whether it is open or whether a higher box matches (unknown) |
+| `Backspace` | Undo the last answer |
+| `Q` | Abort. With `--confirm-stop`, press Q again to stop or another key to dismiss |
+
+Press and release one key for each target. The window ignores queued answers and undo
+during redraw. Stop and close remain available throughout the review.
+
+Do not compare across frames. Closing the window, interruption, expiry, an incomplete
+sweep or review, a detector failure, or decoding fewer than 90% of the listed frames
+leaves no completed receipt. Duplicate camera IDs or image URLs stop the run before
+fetching frames. The run also stops if retained frames exceed 128 MiB.
+The tool keeps selected frames in memory and renders only the current view.
+
+A completed run writes one new `umbrella-YYYY-MM-DDTHHMMSSZ.json` file in the chosen
+directory, adding `-2`, `-3`, etc. on collision. Keep it unchanged. Schema version 1
+records UTC start and end, source, detector name and SHA-256, confidence and NMS, cap
+and seed, cameras listed, frames decoded, errors by category, distinct frames reviewed,
+candidates before sampling, and `shown` after sampling. Each shown prediction contributes
+one count to `tp`, `fp` or `u`. The confirmed count `n` is `tp + fp`. Precision is
+`tp / n` or `null` when `n` is zero. A completed sweep with zero candidates records
+zero shown and supplies no precision evidence. The receipt has no images, locations,
+camera identifiers, individual answers, or judge data. This check publishes no statistic.
+
+For a rain audit, document actual rain at capture time separately with the UTC session
+and public sweep or weather references. A forecast alone cannot confirm rain. Keep the
+attempt log, including exclusions and reasons, outside the repository and without images.
+Pool eligible completed rain sessions in capture order through the first **whole** session
+bringing confirmed `n` to at least 30. Report `u` alongside `n`. Evaluate once on the
+pooled counts using `5 * tp >= 4 * n`. At that sample size a result below 80% fails.
+Below 30 is insufficient evidence. Without a rainy session, the audit is still waiting for rain.
 
 ## Statistics file
 
@@ -570,8 +642,9 @@ estimate are both within 3 points of the reviewer's precision.
 
 With `--view window`, rendered images exist only in memory and in the window, and
 nothing is written except the statistics file (and, with `--record-boxes`, its per-box
-file), or, in an attribute session, the attribute file. With `--judge`, the crops also go, in memory, to the DeepInfra API (and nowhere
-else), after the review.
+file), the attribute file for an attribute session, or the counts receipt for an umbrella
+check. With `--judge` in a person or attribute review, the crops also go, in memory, to
+the DeepInfra API (and nowhere else), after the review.
 
 With `--view files`, rendered images exist only in the temporary directory, and the tool
 deletes it when it exits: after a normal run, an error, the review timeout, or any

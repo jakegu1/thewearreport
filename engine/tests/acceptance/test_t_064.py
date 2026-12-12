@@ -319,8 +319,10 @@ def test_ac3_the_windows_test_step_runs_test_t_061() -> None:
         "engine/tests/acceptance/test_t_036.py",
         "engine/tests/acceptance/test_t_037.py",
         "engine/tests/acceptance/test_t_061.py",
+        "engine/tests/acceptance/test_t_125.py",
     ]
     assert text.count("engine/tests/acceptance/test_t_061.py") == 1
+    assert text.count("engine/tests/acceptance/test_t_125.py") == 1
     assert re.search(r"^permissions:\s*\n\s+contents: read\s*$", text, re.MULTILINE)
     uses = re.findall(r"uses:\s*(\S+)", text)
     assert uses and all(re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", u) for u in uses)

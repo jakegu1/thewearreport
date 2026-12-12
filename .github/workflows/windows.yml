@@ -58,6 +58,7 @@ jobs:
           engine/tests/acceptance/test_t_036.py
           engine/tests/acceptance/test_t_037.py
           engine/tests/acceptance/test_t_061.py
+          engine/tests/acceptance/test_t_125.py
       - name: Labelling launcher tests (T-067)
         # Windows PowerShell runs label.ps1 with spotcheck's dry run, a test reviewer, a
         # fake judge on 127.0.0.1, fake git and uv, and a file in place of the clipboard.
