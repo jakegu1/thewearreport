@@ -37,7 +37,7 @@ LEGACY = {
         "c99079c6f49ddf1680277d67e3b463a936ff20ca0700bd861373291ec6b63c33"
     ),
     ".github/workflows/windows.yml": (
-        "51d3c279bf6c72f43f3f2f5eccdd00ffe6bbac9fd965fba028d9e6fa17c7e27f"
+        "a91d89137461e73710b86af67cd6577eb79d3d35766e77d0f8d55b077287ca83"
     ),
 }
 
