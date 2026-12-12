@@ -3197,16 +3197,18 @@ def _umbrella_session(
     }
     name = _write_umbrella_receipt(output, started, receipt, guard)
     # A failed summary must not invite a repeat of an already saved review.
+    output_stream = sys.stdout
     try:
         print(
             f"Receipt {name}: {sweep.candidates} candidates, {shown} shown, n={n}, U={u}",
+            file=output_stream,
             flush=True,
         )
     except (OSError, ValueError):
         # Prevent a second failed flush at interpreter exit. Leave caller-owned streams alone.
-        if sys.stdout is not None and sys.stdout is sys.__stdout__:
+        if output_stream is sys.__stdout__ and output_stream is not None:
             with contextlib.suppress(OSError, ValueError):
-                sys.stdout.close()
+                output_stream.close()
     return 0
 
 
