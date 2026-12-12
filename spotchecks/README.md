@@ -239,6 +239,9 @@ including any outside the sample. Judge the green target only.
 | `Backspace` | Undo the last answer |
 | `Q` | Abort. With `--confirm-stop`, press Q again to stop or another key to dismiss |
 
+Press and release one key for each target. The window ignores queued answers and undo
+during redraw. Stop and close remain available throughout the review.
+
 Do not compare across frames. Closing the window, interruption, expiry, an incomplete
 sweep or review, a detector failure, or decoding fewer than 90% of the listed frames
 leaves no completed receipt. Duplicate camera IDs or image URLs stop the run before

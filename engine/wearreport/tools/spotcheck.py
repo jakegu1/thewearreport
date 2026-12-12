@@ -2410,11 +2410,50 @@ class _UmbrellaWindow(_Window[list[str], UmbrellaTarget]):
 
     def _bind_answers(self) -> None:
         self.answers: list[str] = []
+        self._drawing: object | None = None
+        self._held: dict[int, tuple[str, object]] = {}
+        self.root.bind("<KeyRelease>", self._release)
         for answer in ("y", "n", "u"):
             for key in (answer, answer.upper()):
                 self._bind_key(key, functools.partial(self._answer, answer))
 
+    def _bind_key(self, key: str, action: Callable[[], None]) -> None:
+        """Gate answers and undo only. Stop, close and expiry stay active during redraw."""
+
+        def press(event: tkinter.Event[tkinter.Misc]) -> None:
+            prior = self._held.get(event.keycode)
+            self._held[event.keycode] = (key.lower(), object())
+            if self.asking is not None:
+                self._dismiss()
+            elif self._drawing is None and (prior is None or prior[0] != key.lower()):
+                action()
+
+        self.root.bind(f"<KeyPress-{key}>", press)
+
+    def _release(self, event: tkinter.Event[tkinter.Misc]) -> None:
+        # Some systems represent autorepeat as a release and press in one burst.
+        # Only a release still current when the queue drains ends a held key.
+        code = event.keycode
+        prior = self._held.get(code)
+        if prior is None:
+            return
+
+        def released() -> None:
+            if self._held.get(code) is prior:
+                del self._held[code]
+
+        self.root.after_idle(released)
+
     def _show(self) -> None:
+        # Each visit gets a fresh token, even when Backspace revisits the same index.
+        # Discard queued input until Tk has had an idle turn to repaint this target.
+        view = object()
+        self._drawing = view
+
+        def ready() -> None:
+            if self._drawing is view:
+                self._drawing = None
+
         index = len(self.answers)
         item = self.items[index]
         self._picture(render_umbrella(item))
@@ -2422,6 +2461,7 @@ class _UmbrellaWindow(_Window[list[str], UmbrellaTarget]):
             text=f"Umbrella {index + 1} of {len(self.items)}   |   "
             f"Open, with no higher match?   ({item.rank} higher)"
         )
+        self.root.after_idle(ready)
 
     def _answer(self, answer: str) -> None:
         if self.done or self.outcome is not None:
