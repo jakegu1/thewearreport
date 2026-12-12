@@ -3092,6 +3092,8 @@ def _write_umbrella_receipt(
                     created = os.fstat(stream.fileno())
                     check_directory()
                     stream.write(payload)
+                # A worktree can appear while the buffered receipt is being flushed.
+                check_directory()
                 if not os.path.samestat(created, path.lstat()):
                     raise SpotcheckError("output file changed during save")
             guard.stop()
