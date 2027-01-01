@@ -1,8 +1,8 @@
 {
   "schema": "status.v1",
-  "generated_at": "2027-01-01T08:13:57Z",
-  "last_sweep_id": "20270101T0808Z",
-  "last_sweep_at": "2027-01-01T08:08:10Z",
+  "generated_at": "2027-01-01T08:30:29Z",
+  "last_sweep_id": "20270101T0828Z",
+  "last_sweep_at": "2027-01-01T08:28:08Z",
   "sweeps_24h": 42,
   "successful_sweeps_24h": 42,
   "success_rate_24h": 1.0,
